@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"log"
 
 	vaultclient "github.com/overiss/vectovm-mapi/internal/client/vault"
 	sshclient "github.com/overiss/vectovm-mapi/internal/client/ssh"
@@ -19,93 +19,84 @@ const (
 	jobTypeDeployVault = "datanode.vault.deploy"
 )
 
-var ErrQueueSaturated = errors.New("provision queue is saturated")
-
-type task struct {
-	jobID string
-	run   func(context.Context) error
-}
+var (
+	ErrQueueSaturated = errors.New("too many concurrent provisioning jobs")
+	ErrJobNotFound    = job.ErrNotFound
+)
 
 type Service struct {
-	vault   vaultclient.Client
-	jobs    *job.Registry
-	queue   chan task
-	sshOpts sshclient.Options
+	vault       vaultclient.Client
+	jobs        job.Store
+	sshOpts     sshclient.Options
+	vaultLogLines int
+	sem         chan struct{}
 }
 
-func NewService(vault vaultclient.Client, cfg *config.Datanode) *Service {
+func NewService(vault vaultclient.Client, jobs job.Store, cfg *config.Datanode) *Service {
+	maxJobs := cfg.MaxConcurrentJobs
+	if maxJobs <= 0 {
+		maxJobs = 64
+	}
+
 	return &Service{
-		vault:   vault,
-		jobs:    job.NewRegistry(),
-		queue:   make(chan task, cfg.QueueSize),
-		sshOpts: sshclient.DefaultOptions(cfg),
+		vault:         vault,
+		jobs:          jobs,
+		sshOpts:       sshclient.DefaultOptions(cfg),
+		vaultLogLines: cfg.VaultLogLines,
+		sem:           make(chan struct{}, maxJobs),
 	}
 }
 
-func (s *Service) Jobs() *job.Registry {
-	return s.jobs
+func (s *Service) GetJob(ctx context.Context, id string) (*job.Job, error) {
+	j, err := s.jobs.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return j, nil
 }
 
-func (s *Service) RunWorkers(ctx context.Context, workers int) error {
-	if workers <= 0 {
-		workers = 1
-	}
+func (s *Service) startAsync(jobID string, run func(context.Context) error) {
+	go func() {
+		defer func() { <-s.sem }()
 
-	var wg sync.WaitGroup
-	wg.Add(workers)
-
-	for i := 0; i < workers; i++ {
-		go func() {
-			defer wg.Done()
-			s.worker(ctx)
-		}()
-	}
-
-	<-ctx.Done()
-	wg.Wait()
-	return ctx.Err()
-}
-
-func (s *Service) worker(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case item, ok := <-s.queue:
-			if !ok {
-				return
-			}
-			s.runTask(ctx, item)
+		ctx := context.Background()
+		if err := s.jobs.MarkRunning(ctx, jobID); err != nil {
+			log.Printf("job %s mark running failed: %v", jobID, err)
 		}
-	}
-}
 
-func (s *Service) runTask(ctx context.Context, item task) {
-	s.jobs.MarkRunning(item.jobID)
-	if err := item.run(ctx); err != nil {
-		s.jobs.MarkFailed(item.jobID, err)
-		return
-	}
-	s.jobs.MarkSucceeded(item.jobID)
+		if err := run(ctx); err != nil {
+			if markErr := s.jobs.MarkFailed(ctx, jobID, err); markErr != nil {
+				log.Printf("job %s mark failed: %v (original: %v)", jobID, markErr, err)
+			}
+			return
+		}
+
+		if err := s.jobs.MarkSucceeded(ctx, jobID); err != nil {
+			log.Printf("job %s mark succeeded failed: %v", jobID, err)
+		}
+	}()
 }
 
 func (s *Service) enqueue(ctx context.Context, jobType string, run func(context.Context) error) (string, error) {
+	select {
+	case s.sem <- struct{}{}:
+	default:
+		return "", ErrQueueSaturated
+	}
+
 	id, err := crypto.GenerateID()
 	if err != nil {
+		<-s.sem
 		return "", err
 	}
 
-	s.jobs.Create(id, jobType)
-
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case s.queue <- task{jobID: id, run: run}:
-		return id, nil
-	default:
-		s.jobs.MarkFailed(id, ErrQueueSaturated)
-		return "", ErrQueueSaturated
+	if err := s.jobs.Create(ctx, id, jobType); err != nil {
+		<-s.sem
+		return "", fmt.Errorf("create job record: %w", err)
 	}
+
+	s.startAsync(id, run)
+	return id, nil
 }
 
 func (s *Service) EnqueueCreate(ctx context.Context, req model.CreateDatanodeRequest) (string, error) {
@@ -188,23 +179,46 @@ func (s *Service) deployVault(ctx context.Context, req model.DeployDatanodeVault
 	return nil
 }
 
-type Worker struct {
-	service *Service
-	workers int
+func (s *Service) connectStored(ctx context.Context, userID, datanodeName string) (*sshclient.Client, error) {
+	creds, err := vaultclient.GetSSH(ctx, s.vault, userID, datanodeName)
+	if err != nil {
+		return nil, fmt.Errorf("read datanode ssh credentials: %w", err)
+	}
+
+	port := creds.Port
+	if port == 0 {
+		port = 22
+	}
+
+	return sshclient.Connect(ctx, sshclient.Credentials{
+		Host:     creds.Host,
+		Port:     port,
+		User:     creds.User,
+		Password: creds.Password,
+	}, s.sshOpts)
 }
 
-func NewWorker(service *Service, workers int) *Worker {
-	return &Worker{service: service, workers: workers}
-}
+func (s *Service) GetRuntimeInfo(ctx context.Context, req model.DatanodeRuntimeRequest) (*model.DatanodeRuntimeResponse, error) {
+	client, err := s.connectStored(ctx, req.UserID, req.DatanodeName)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
 
-func (w *Worker) Name() string {
-	return "datanode-provisioner"
-}
+	resp := &model.DatanodeRuntimeResponse{
+		UserID:       req.UserID,
+		DatanodeName: req.DatanodeName,
+	}
 
-func (w *Worker) Start(ctx context.Context) error {
-	return w.service.RunWorkers(ctx, w.workers)
-}
+	if resp.Datanode, err = client.DatanodeInfo(ctx); err != nil {
+		return nil, fmt.Errorf("collect datanode info: %w", err)
+	}
+	if resp.VaultStatus, err = client.VaultServiceStatus(ctx); err != nil {
+		return nil, fmt.Errorf("collect vault service status: %w", err)
+	}
+	if resp.VaultLogs, err = client.VaultLogs(ctx, s.vaultLogLines); err != nil {
+		return nil, fmt.Errorf("collect vault logs: %w", err)
+	}
 
-func (w *Worker) Stop(context.Context) error {
-	return nil
+	return resp, nil
 }

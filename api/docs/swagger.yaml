@@ -61,6 +61,27 @@ definitions:
     - user
     - user_id
     type: object
+  model.DatanodeRuntimeResponse:
+    properties:
+      datanode:
+        example: |-
+          hostname
+          uptime
+          ...
+        type: string
+      datanode_name:
+        example: primary-datanode
+        type: string
+      user_id:
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+      vault_logs:
+        example: 'Jun 24 12:00:00 host vault[123]: ...'
+        type: string
+      vault_status:
+        example: ● vectovm-vault.service - VectoVM Vault
+        type: string
+    type: object
   model.DeployDatanodeVaultRequest:
     properties:
       datanode_name:
@@ -130,8 +151,8 @@ info:
     name: VectoVM Team
     url: https://github.com/overiss/vectovm-mapi
   description: |-
-    Management API for the VectoVM platform. Provisions user datanodes over SSH and stores secrets in mapi-vault.
-    Protected endpoints require mutual TLS (trusted client certificate) and a Bearer token.
+    Internal management API (upstream) for the VectoVM platform API service. Provisions user datanodes over SSH and stores secrets in mapi-vault. Job statuses are persisted in Cassandra.
+    Protected endpoints require HTTPS and a Bearer token.
   license:
     name: Proprietary
   termsOfService: https://overiss.github.io/terms
@@ -143,7 +164,8 @@ paths:
       consumes:
       - application/json
       description: Enqueues asynchronous provisioning of a user datanode VM (installs
-        prerequisites, stores SSH credentials in mapi-vault).
+        prerequisites, stores SSH credentials in mapi-vault). Called by the upstream
+        API service.
       parameters:
       - description: Datanode SSH credentials
         in: body
@@ -177,7 +199,8 @@ paths:
       - datanode
   /core/datanode/jobs/{id}:
     get:
-      description: Returns the current state of an asynchronous provisioning job.
+      description: Returns the current state of an asynchronous provisioning job from
+        Cassandra.
       parameters:
       - description: Job ID
         in: path
@@ -200,12 +223,52 @@ paths:
       summary: Get job status
       tags:
       - datanode
+  /core/datanode/runtime:
+    get:
+      description: Connects to the datanode over SSH and returns host info, Vault
+        systemd status, and recent Vault journal logs.
+      parameters:
+      - description: User ID
+        in: query
+        name: user_id
+        required: true
+        type: string
+      - description: Datanode name
+        in: query
+        name: datanode_name
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.DatanodeRuntimeResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get datanode and Vault runtime info
+      tags:
+      - datanode
   /core/datanode/vault/deploy:
     post:
       consumes:
       - application/json
-      description: Enqueues installation of HashiCorp Vault as a native systemd service
-        on an existing datanode. Root token is stored in mapi-vault after success.
+      description: Starts asynchronous installation of HashiCorp Vault as a native
+        systemd service on an existing datanode. Root token is stored in mapi-vault
+        after success. Called by the upstream API service.
       parameters:
       - description: Target datanode
         in: body
@@ -254,7 +317,7 @@ paths:
   /readyz:
     get:
       description: Returns 200 when the service can accept traffic (mapi-vault is
-        writable).
+        writable and Cassandra is reachable).
       produces:
       - application/json
       responses:

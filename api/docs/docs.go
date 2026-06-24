@@ -29,7 +29,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Enqueues asynchronous provisioning of a user datanode VM (installs prerequisites, stores SSH credentials in mapi-vault).",
+                "description": "Enqueues asynchronous provisioning of a user datanode VM (installs prerequisites, stores SSH credentials in mapi-vault). Called by the upstream API service.",
                 "consumes": [
                     "application/json"
                 ],
@@ -86,7 +86,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the current state of an asynchronous provisioning job.",
+                "description": "Returns the current state of an asynchronous provisioning job from Cassandra.",
                 "produces": [
                     "application/json"
                 ],
@@ -119,6 +119,65 @@ const docTemplate = `{
                 }
             }
         },
+        "/core/datanode/runtime": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Connects to the datanode over SSH and returns host info, Vault systemd status, and recent Vault journal logs.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "datanode"
+                ],
+                "summary": "Get datanode and Vault runtime info",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "User ID",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Datanode name",
+                        "name": "datanode_name",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.DatanodeRuntimeResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/core/datanode/vault/deploy": {
             "post": {
                 "security": [
@@ -126,7 +185,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Enqueues installation of HashiCorp Vault as a native systemd service on an existing datanode. Root token is stored in mapi-vault after success.",
+                "description": "Starts asynchronous installation of HashiCorp Vault as a native systemd service on an existing datanode. Root token is stored in mapi-vault after success. Called by the upstream API service.",
                 "consumes": [
                     "application/json"
                 ],
@@ -198,7 +257,7 @@ const docTemplate = `{
         },
         "/readyz": {
             "get": {
-                "description": "Returns 200 when the service can accept traffic (mapi-vault is writable).",
+                "description": "Returns 200 when the service can accept traffic (mapi-vault is writable and Cassandra is reachable).",
                 "produces": [
                     "application/json"
                 ],
@@ -305,6 +364,31 @@ const docTemplate = `{
                 "user_id": {
                     "type": "string",
                     "example": "550e8400-e29b-41d4-a716-446655440000"
+                }
+            }
+        },
+        "model.DatanodeRuntimeResponse": {
+            "type": "object",
+            "properties": {
+                "datanode": {
+                    "type": "string",
+                    "example": "hostname\nuptime\n..."
+                },
+                "datanode_name": {
+                    "type": "string",
+                    "example": "primary-datanode"
+                },
+                "user_id": {
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                },
+                "vault_logs": {
+                    "type": "string",
+                    "example": "Jun 24 12:00:00 host vault[123]: ..."
+                },
+                "vault_status": {
+                    "type": "string",
+                    "example": "● vectovm-vault.service - VectoVM Vault"
                 }
             }
         },
@@ -420,7 +504,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/",
 	Schemes:          []string{"https"},
 	Title:            "VectoVM MAPI",
-	Description:      "Management API for the VectoVM platform. Provisions user datanodes over SSH and stores secrets in mapi-vault.\nProtected endpoints require mutual TLS (trusted client certificate) and a Bearer token.",
+	Description:      "Internal management API (upstream) for the VectoVM platform API service. Provisions user datanodes over SSH and stores secrets in mapi-vault. Job statuses are persisted in Cassandra.\nProtected endpoints require HTTPS and a Bearer token.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

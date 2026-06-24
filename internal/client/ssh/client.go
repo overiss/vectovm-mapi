@@ -174,3 +174,20 @@ func (c *Client) DeployVault(ctx context.Context, rootToken string) error {
 	_, err = c.Run(ctx, script)
 	return err
 }
+
+func (c *Client) DatanodeInfo(ctx context.Context) (string, error) {
+	return c.Run(ctx, `hostname && uptime && df -h / && (free -h 2>/dev/null || true)`)
+}
+
+func (c *Client) VaultServiceStatus(ctx context.Context) (string, error) {
+	cmd := fmt.Sprintf("systemctl status %s --no-pager || true", vars.VaultServiceName)
+	return c.Run(ctx, cmd)
+}
+
+func (c *Client) VaultLogs(ctx context.Context, lines int) (string, error) {
+	if lines <= 0 {
+		lines = 100
+	}
+	cmd := fmt.Sprintf("journalctl -u %s -n %d --no-pager || true", vars.VaultServiceName, lines)
+	return c.Run(ctx, cmd)
+}

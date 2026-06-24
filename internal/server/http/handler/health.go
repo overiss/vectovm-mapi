@@ -36,7 +36,7 @@ func (h *HealthHandler) Liveness(c *gin.Context) {
 
 // Readiness godoc
 // @Summary      Readiness probe
-// @Description  Returns 200 when the service can accept traffic (mapi-vault is writable).
+// @Description  Returns 200 when the service can accept traffic (mapi-vault is writable and Cassandra is reachable).
 // @Tags         health
 // @Produce      json
 // @Success      200 {object} model.ReadinessResponse

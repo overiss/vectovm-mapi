@@ -21,7 +21,7 @@ func NewDatanodeHandler(service *datanode.Service) *DatanodeHandler {
 
 // Create godoc
 // @Summary      Create datanode
-// @Description  Enqueues asynchronous provisioning of a user datanode VM (installs prerequisites, stores SSH credentials in mapi-vault).
+// @Description  Enqueues asynchronous provisioning of a user datanode VM (installs prerequisites, stores SSH credentials in mapi-vault). Called by the upstream API service.
 // @Tags         datanode
 // @Accept       json
 // @Produce      json
@@ -59,7 +59,7 @@ func (h *DatanodeHandler) Create(c *gin.Context) {
 
 // DeployVault godoc
 // @Summary      Deploy Vault on datanode
-// @Description  Enqueues installation of HashiCorp Vault as a native systemd service on an existing datanode. Root token is stored in mapi-vault after success.
+// @Description  Starts asynchronous installation of HashiCorp Vault as a native systemd service on an existing datanode. Root token is stored in mapi-vault after success. Called by the upstream API service.
 // @Tags         datanode
 // @Accept       json
 // @Produce      json
@@ -97,7 +97,7 @@ func (h *DatanodeHandler) DeployVault(c *gin.Context) {
 
 // JobStatus godoc
 // @Summary      Get job status
-// @Description  Returns the current state of an asynchronous provisioning job.
+// @Description  Returns the current state of an asynchronous provisioning job from Cassandra.
 // @Tags         datanode
 // @Produce      json
 // @Param        id path string true "Job ID"
@@ -107,11 +107,46 @@ func (h *DatanodeHandler) DeployVault(c *gin.Context) {
 // @Router       /core/datanode/jobs/{id} [get]
 func (h *DatanodeHandler) JobStatus(c *gin.Context) {
 	jobID := c.Param("id")
-	job, ok := h.service.Jobs().Get(jobID)
-	if !ok {
-		c.JSON(http.StatusNotFound, model.ErrorResponse{Error: "job not found"})
+	j, err := h.service.GetJob(c.Request.Context(), jobID)
+	if err != nil {
+		if errors.Is(err, job.ErrNotFound) {
+			c.JSON(http.StatusNotFound, model.ErrorResponse{Error: "job not found"})
+			return
+		}
+		log.Printf("job status lookup failed: %v", err)
+		c.JSON(http.StatusInternalServerError, model.ErrorResponse{Error: "failed to load job status"})
 		return
 	}
 
-	c.JSON(http.StatusOK, model.JobStatusResponse{Job: job})
+	c.JSON(http.StatusOK, model.JobStatusResponse{Job: j})
+}
+
+// Runtime godoc
+// @Summary      Get datanode and Vault runtime info
+// @Description  Connects to the datanode over SSH and returns host info, Vault systemd status, and recent Vault journal logs.
+// @Tags         datanode
+// @Produce      json
+// @Param        user_id query string true "User ID"
+// @Param        datanode_name query string true "Datanode name"
+// @Success      200 {object} model.DatanodeRuntimeResponse
+// @Failure      400 {object} model.ErrorResponse
+// @Failure      404 {object} model.ErrorResponse
+// @Failure      500 {object} model.ErrorResponse
+// @Security     BearerAuth
+// @Router       /core/datanode/runtime [get]
+func (h *DatanodeHandler) Runtime(c *gin.Context) {
+	var req model.DatanodeRuntimeRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		c.JSON(http.StatusBadRequest, model.ErrorResponse{Error: err.Error()})
+		return
+	}
+
+	resp, err := h.service.GetRuntimeInfo(c.Request.Context(), req)
+	if err != nil {
+		log.Printf("datanode runtime lookup failed: %v", err)
+		c.JSON(http.StatusInternalServerError, model.ErrorResponse{Error: "failed to collect datanode runtime info"})
+		return
+	}
+
+	c.JSON(http.StatusOK, resp)
 }

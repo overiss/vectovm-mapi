@@ -1,25 +1,26 @@
 # vectovm-mapi
 
-Management API for the [VectoVM](https://github.com/overiss/vectovm-mapi) platform. The service provisions user **datanodes** over SSH, stores secrets in **mapi-vault**, and deploys HashiCorp Vault as a native **systemd** service on user VMs.
+Internal management API (**upstream**) for the VectoVM platform. Called only by the public API service over HTTPS. Provisions user **datanodes** over SSH, stores secrets in **mapi-vault**, persists job statuses in **Cassandra**, and deploys HashiCorp Vault as a native **systemd** service on user VMs.
 
 ## Architecture
 
 ```
                     ┌─────────────────┐
-  Client (mTLS +    │  vectovm-mapi   │
-  Bearer token) ──► │  HTTP API       │
+  VectoVM API       │  vectovm-mapi   │
+  (TLS + Bearer) ──►│  HTTP API       │
                     └────────┬────────┘
                              │
-              ┌──────────────┼──────────────┐
-              ▼              ▼              ▼
-        mapi-vault     SSH (datanode)   job queue
-        (secrets)      provisioning     (async workers)
+         ┌───────────────────┼───────────────────┐
+         ▼                   ▼                   ▼
+   mapi-vault          Cassandra            SSH (datanode)
+   (secrets)           (job statuses)       provisioning
 ```
 
 | Component | Role |
 |-----------|------|
-| **vectovm-mapi** | HTTP entry point; validates mTLS + Bearer token; enqueues provisioning jobs |
+| **vectovm-mapi** | Upstream HTTP API; validates TLS + Bearer token; starts async jobs in goroutines |
 | **mapi-vault** | Filesystem-backed secret store (`{user_id}/datanodes/{name}/…`) |
+| **Cassandra** | Durable store for provisioning job lifecycle (`pending` → `running` → `succeeded`/`failed`) |
 | **vectovm-datanode** | User VM; receives SSH commands to prepare the host and run Vault |
 
 ### Provisioning flow
@@ -27,27 +28,29 @@ Management API for the [VectoVM](https://github.com/overiss/vectovm-mapi) platfo
 1. **Create datanode** — SSH connectivity check, install minimal prerequisites (`curl`, `unzip`), store SSH credentials in mapi-vault.
 2. **Deploy Vault** — Install HashiCorp Vault binary, configure `vectovm-vault` systemd unit, start the service, persist the generated root token in mapi-vault.
 
-Long-running operations are **asynchronous**: the API returns `202 Accepted` with a `job_id`. Poll job status until `succeeded` or `failed`.
+Long-running operations are **asynchronous**: the handler returns `202 Accepted` with a `job_id` immediately and runs SSH work in a background goroutine. Poll job status in Cassandra until `succeeded` or `failed`.
+
+Live datanode/Vault state (host info, `systemctl` status, journal logs) is fetched on demand over SSH via `/core/datanode/runtime`.
 
 ## Requirements
 
 - Go **1.26+**
 - TLS server certificate and key
-- Client CA for mutual TLS (mTLS)
 - Writable directory for mapi-vault (`MAPI_VAULT_ROOT`)
+- Cassandra cluster (`CASSANDRA_HOSTS`)
 - Network access from mapi to user datanode VMs on SSH (default port 22)
 
 ## Quick start
 
 ```bash
 cp .env.example .env
-# edit .env — set tokens, TLS paths, vault root
+# edit .env — set tokens, TLS paths, vault root, cassandra hosts
 
 make build
 ./bin/vectovm-mapi
 ```
 
-Swagger UI (no mTLS required):
+Swagger UI (no auth required):
 
 ```
 https://localhost:8443/swagger/index.html
@@ -60,11 +63,13 @@ Copy `.env.example` to `.env`. Main variables:
 | Variable | Description |
 |----------|-------------|
 | `HTTP_SERVER_PORT` | Listen address (e.g. `:8443`) |
-| `HTTP_SERVER_TLS_*` | Server cert, key, and client CA for mTLS |
+| `HTTP_SERVER_TLS_*` | Server certificate and key for HTTPS |
 | `MAPI_BEARER_TOKEN` | Bearer token for `/core/*` endpoints |
 | `MAPI_VAULT_ROOT` | Root directory for mapi-vault secrets |
-| `DATANODE_WORKERS` | Background worker count (default `4`) |
-| `DATANODE_QUEUE_SIZE` | Max queued jobs (default `256`) |
+| `CASSANDRA_HOSTS` | Comma-separated Cassandra contact points |
+| `CASSANDRA_KEYSPACE` | Keyspace for job table (default `mapi`) |
+| `DATANODE_MAX_CONCURRENT_JOBS` | Max parallel provisioning goroutines (default `64`) |
+| `DATANODE_VAULT_LOG_LINES` | Journal lines returned by `/core/datanode/runtime` (default `100`) |
 | `DATANODE_SSH_*` | SSH dial timeout, keepalive, retry attempts |
 
 See `.env.example` for the full list.
@@ -73,7 +78,7 @@ See `.env.example` for the full list.
 
 Protected routes under `/core/*` require **both**:
 
-1. **Mutual TLS** — a client certificate signed by the configured CA (`HTTP_SERVER_TLS_CLIENT_CA_FILE`).
+1. **HTTPS** — requests must arrive over TLS.
 2. **Bearer token** — header `Authorization: Bearer <MAPI_BEARER_TOKEN>`.
 
 Public routes (`/healthz`, `/readyz`, `/swagger/*`) do not require authentication.
@@ -82,7 +87,7 @@ Public routes (`/healthz`, `/readyz`, `/swagger/*`) do not require authenticatio
 
 ```bash
 curl -X POST https://localhost:8443/core/datanode/create \
-  --cert client.crt --key client.key --cacert ca.crt \
+  --cacert ca.crt \
   -H "Authorization: Bearer ${MAPI_BEARER_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{
@@ -109,7 +114,15 @@ Poll status:
 
 ```bash
 curl https://localhost:8443/core/datanode/jobs/{job_id} \
-  --cert client.crt --key client.key --cacert ca.crt \
+  --cacert ca.crt \
+  -H "Authorization: Bearer ${MAPI_BEARER_TOKEN}"
+```
+
+Runtime info (SSH):
+
+```bash
+curl "https://localhost:8443/core/datanode/runtime?user_id=550e8400-e29b-41d4-a716-446655440000&datanode_name=primary-datanode" \
+  --cacert ca.crt \
   -H "Authorization: Bearer ${MAPI_BEARER_TOKEN}"
 ```
 
@@ -118,18 +131,19 @@ curl https://localhost:8443/core/datanode/jobs/{job_id} \
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/healthz` | — | Liveness probe |
-| `GET` | `/readyz` | — | Readiness probe (mapi-vault writable) |
+| `GET` | `/readyz` | — | Readiness probe (mapi-vault + Cassandra) |
 | `GET` | `/swagger/index.html` | — | Swagger UI |
-| `POST` | `/core/datanode/create` | mTLS + Bearer | Enqueue datanode provisioning |
-| `POST` | `/core/datanode/vault/deploy` | mTLS + Bearer | Enqueue Vault deployment |
-| `GET` | `/core/datanode/jobs/:id` | mTLS + Bearer | Get job status |
+| `POST` | `/core/datanode/create` | TLS + Bearer | Start async datanode provisioning |
+| `POST` | `/core/datanode/vault/deploy` | TLS + Bearer | Start async Vault deployment |
+| `GET` | `/core/datanode/jobs/:id` | TLS + Bearer | Get job status from Cassandra |
+| `GET` | `/core/datanode/runtime` | TLS + Bearer | Live datanode/Vault info over SSH |
 
 ### Job statuses
 
 | Status | Meaning |
 |--------|---------|
-| `pending` | Queued, not started yet |
-| `running` | Worker is executing SSH commands |
+| `pending` | Accepted, goroutine not started yet |
+| `running` | SSH provisioning in progress |
 | `succeeded` | Completed successfully |
 | `failed` | Finished with error (see `error` field) |
 
@@ -143,6 +157,13 @@ curl https://localhost:8443/core/datanode/jobs/{job_id} \
         ssh                 # {"host","port","user","password"}
         vault-root-token    # {"token":"..."}
 ```
+
+### Cassandra schema
+
+On startup the service creates (if missing):
+
+- keyspace `mapi` (configurable via `CASSANDRA_KEYSPACE`)
+- table `jobs` with columns: `id`, `type`, `status`, `error`, `created_at`, `finished_at`
 
 ## Swagger / OpenAPI
 
@@ -162,11 +183,11 @@ Generated artifacts:
 
 ## High availability
 
-- **Async job queue** — HTTP handlers return immediately; SSH work runs in a worker pool.
-- **Backpressure** — returns `503` when the queue is full.
+- **Async goroutines** — HTTP handlers return immediately; SSH work runs in background goroutines with a concurrency limit.
+- **Backpressure** — returns `503` when `DATANODE_MAX_CONCURRENT_JOBS` is reached.
 - **Health probes** — use `/healthz` for liveness and `/readyz` for readiness before sending traffic.
 - **Graceful shutdown** — powered by [go-starter](https://github.com/overiss/go-starter).
-- **Horizontal scaling** — run multiple instances behind a load balancer with a **shared** `MAPI_VAULT_ROOT` (NFS/EFS). Job status is in-memory per instance today; use sticky sessions or a shared job store for multi-replica status polling.
+- **Horizontal scaling** — run multiple instances behind a load balancer with shared `MAPI_VAULT_ROOT` (NFS/EFS) and shared Cassandra. Job status polling works across replicas.
 
 ## Development
 
@@ -184,11 +205,12 @@ make run       # build and run
 cmd/vectovm-mapi/     # entrypoint
 internal/
   app/                # wiring, routes
+  client/cassandra/   # Cassandra client + schema bootstrap
   client/ssh/         # SSH client
   client/vault/       # mapi-vault client
-  job/                # in-memory job registry
+  job/                # job model + Cassandra store
   server/http/        # Gin HTTP server and handlers
-  service/datanode/   # business logic + worker pool
+  service/datanode/   # business logic + async jobs
   vars/ssh.go         # remote shell scripts
 api/docs/             # generated Swagger
 ```

@@ -6,16 +6,19 @@ import (
 	"log"
 
 	starter "github.com/overiss/go-starter/v2"
+	cassandraclient "github.com/overiss/vectovm-mapi/internal/client/cassandra"
 	vaultclient "github.com/overiss/vectovm-mapi/internal/client/vault"
 	"github.com/overiss/vectovm-mapi/internal/config"
+	"github.com/overiss/vectovm-mapi/internal/job"
+	"github.com/overiss/vectovm-mapi/internal/service"
 	serverHttp "github.com/overiss/vectovm-mapi/internal/server/http"
 	hanlderHttp "github.com/overiss/vectovm-mapi/internal/server/http/handler"
-	"github.com/overiss/vectovm-mapi/internal/service"
 )
 
 type Application struct {
 	cfg              *config.Application
 	vault            *vaultclient.Filesystem
+	cassandra        *cassandraclient.Client
 	httpServer       *serverHttp.Http
 	handlerContainer *hanlderHttp.Container
 	serviceContainer *service.Container
@@ -55,8 +58,19 @@ func (a *Application) initServiceContainer(ctx context.Context) error {
 	}
 	a.vault = vault
 
-	services, provisioner := service.NewContainer(vault, a.cfg.Datanode)
-	a.serviceContainer = services
-	a.workers = append(a.workers, provisioner)
+	cassandra, err := cassandraclient.New(a.cfg.Cassandra)
+	if err != nil {
+		return fmt.Errorf("cassandra client: %w", err)
+	}
+	a.cassandra = cassandra
+
+	jobStore := job.NewCassandraStore(cassandra.Session())
+	a.serviceContainer = service.NewContainer(vault, jobStore, a.cfg.Datanode)
 	return nil
+}
+
+func (a *Application) Shutdown() {
+	if a.cassandra != nil {
+		a.cassandra.Close()
+	}
 }

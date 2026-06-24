@@ -25,6 +25,21 @@ type DeployDatanodeVaultRequest struct {
 	DatanodeName string `json:"datanode_name" binding:"required" example:"primary-datanode"`
 }
 
+// DatanodeRuntimeRequest identifies a datanode for live SSH inspection.
+type DatanodeRuntimeRequest struct {
+	UserID       string `json:"user_id" form:"user_id" binding:"required" example:"550e8400-e29b-41d4-a716-446655440000"`
+	DatanodeName string `json:"datanode_name" form:"datanode_name" binding:"required" example:"primary-datanode"`
+}
+
+// DatanodeRuntimeResponse contains live datanode and Vault runtime data fetched over SSH.
+type DatanodeRuntimeResponse struct {
+	UserID       string `json:"user_id" example:"550e8400-e29b-41d4-a716-446655440000"`
+	DatanodeName string `json:"datanode_name" example:"primary-datanode"`
+	Datanode     string `json:"datanode" example:"hostname\nuptime\n..."`
+	VaultStatus  string `json:"vault_status" example:"● vectovm-vault.service - VectoVM Vault"`
+	VaultLogs    string `json:"vault_logs" example:"Jun 24 12:00:00 host vault[123]: ..."`
+}
+
 // JobResponse is returned when a background job is accepted.
 type JobResponse struct {
 	JobID   string     `json:"job_id" example:"a1b2c3d4e5f6789012345678abcdef01"`

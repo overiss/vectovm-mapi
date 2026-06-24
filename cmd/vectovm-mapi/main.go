@@ -1,7 +1,7 @@
 // @title           VectoVM MAPI
 // @version         1.0
-// @description     Management API for the VectoVM platform. Provisions user datanodes over SSH and stores secrets in mapi-vault.
-// @description     Protected endpoints require mutual TLS (trusted client certificate) and a Bearer token.
+// @description     Internal management API (upstream) for the VectoVM platform API service. Provisions user datanodes over SSH and stores secrets in mapi-vault. Job statuses are persisted in Cassandra.
+// @description     Protected endpoints require HTTPS and a Bearer token.
 // @termsOfService  https://overiss.github.io/terms
 
 // @contact.name   VectoVM Team

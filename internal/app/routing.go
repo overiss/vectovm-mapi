@@ -16,10 +16,11 @@ func (a *Application) registerRoutes(ctx context.Context) {
 
 	core := router.Group("/core")
 	core.Use(
-		middleware.RequireClientCert(),
+		middleware.RequireTLS(),
 		middleware.BearerToken(a.cfg.MapiBearerToken),
 	)
 	core.POST("/datanode/create", a.handlerContainer.Datanode.Create)
 	core.POST("/datanode/vault/deploy", a.handlerContainer.Datanode.DeployVault)
 	core.GET("/datanode/jobs/:id", a.handlerContainer.Datanode.JobStatus)
+	core.GET("/datanode/runtime", a.handlerContainer.Datanode.Runtime)
 }

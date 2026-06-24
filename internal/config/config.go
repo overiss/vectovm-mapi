@@ -15,6 +15,7 @@ type (
 	Application struct {
 		HttpServer *HttpServer `envconfig:"HTTP_SERVER" required:"true"`
 		Datanode   Datanode    `envconfig:"DATANODE"`
+		Cassandra  Cassandra   `envconfig:"CASSANDRA"`
 
 		MapiBearerToken string `envconfig:"MAPI_BEARER_TOKEN" required:"true"`
 		MapiVaultRoot   string `envconfig:"MAPI_VAULT_ROOT" required:"true"`
@@ -32,23 +33,31 @@ type (
 		IdleTimeout       time.Duration `envconfig:"IDLE_TIMEOUT" default:"120s"`
 		MaxHeaderBytes    int           `envconfig:"MAX_HEADER_BYTES" default:"1048576"`
 
-		TLSCertFile     string `envconfig:"TLS_CERT_FILE"`
-		TLSKeyFile      string `envconfig:"TLS_KEY_FILE"`
-		TLSClientCAFile string `envconfig:"TLS_CLIENT_CA_FILE"`
+		TLSCertFile string `envconfig:"TLS_CERT_FILE"`
+		TLSKeyFile  string `envconfig:"TLS_KEY_FILE"`
 	}
 
 	Datanode struct {
-		Workers   int           `envconfig:"WORKERS" default:"4"`
-		QueueSize int           `envconfig:"QUEUE_SIZE" default:"256"`
-		SSHDial   time.Duration `envconfig:"SSH_DIAL_TIMEOUT" default:"10s"`
-		SSHKeep   time.Duration `envconfig:"SSH_KEEPALIVE" default:"30s"`
-		SSHRetry  int           `envconfig:"SSH_RETRY_ATTEMPTS" default:"3"`
+		MaxConcurrentJobs int           `envconfig:"MAX_CONCURRENT_JOBS" default:"64"`
+		SSHDial           time.Duration `envconfig:"SSH_DIAL_TIMEOUT" default:"10s"`
+		SSHKeep           time.Duration `envconfig:"SSH_KEEPALIVE" default:"30s"`
+		SSHRetry          int           `envconfig:"SSH_RETRY_ATTEMPTS" default:"3"`
+		VaultLogLines     int           `envconfig:"VAULT_LOG_LINES" default:"100"`
+	}
+
+	Cassandra struct {
+		Hosts              string        `envconfig:"HOSTS" required:"true"`
+		Keyspace           string        `envconfig:"KEYSPACE" default:"mapi"`
+		Username           string        `envconfig:"USERNAME"`
+		Password           string        `envconfig:"PASSWORD"`
+		Consistency        string        `envconfig:"CONSISTENCY" default:"QUORUM"`
+		ReplicationFactor  int           `envconfig:"REPLICATION_FACTOR" default:"1"`
+		ConnectTimeout     time.Duration `envconfig:"CONNECT_TIMEOUT" default:"10s"`
 	}
 
 	TLS struct {
-		CertFile     string
-		KeyFile      string
-		ClientCAFile string
+		CertFile string
+		KeyFile  string
 	}
 )
 
@@ -57,21 +66,23 @@ func (s *HttpServer) TLS() *TLS {
 		return nil
 	}
 	return &TLS{
-		CertFile:     s.TLSCertFile,
-		KeyFile:      s.TLSKeyFile,
-		ClientCAFile: s.TLSClientCAFile,
+		CertFile: s.TLSCertFile,
+		KeyFile:  s.TLSKeyFile,
 	}
 }
 
 func (a *Application) normalize() {
-	if a.Datanode.Workers <= 0 {
-		a.Datanode.Workers = 4
-	}
-	if a.Datanode.QueueSize <= 0 {
-		a.Datanode.QueueSize = 256
+	if a.Datanode.MaxConcurrentJobs <= 0 {
+		a.Datanode.MaxConcurrentJobs = 64
 	}
 	if a.Datanode.SSHRetry <= 0 {
 		a.Datanode.SSHRetry = 3
+	}
+	if a.Datanode.VaultLogLines <= 0 {
+		a.Datanode.VaultLogLines = 100
+	}
+	if a.Cassandra.ReplicationFactor <= 0 {
+		a.Cassandra.ReplicationFactor = 1
 	}
 }
 

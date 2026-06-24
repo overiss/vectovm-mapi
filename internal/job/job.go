@@ -1,0 +1,23 @@
+package job
+
+import "time"
+
+// Status represents the lifecycle state of a background job.
+type Status string
+
+const (
+	StatusPending   Status = "pending"
+	StatusRunning   Status = "running"
+	StatusSucceeded Status = "succeeded"
+	StatusFailed    Status = "failed"
+)
+
+// Job describes an asynchronous provisioning task.
+type Job struct {
+	ID         string     `json:"id" example:"a1b2c3d4e5f6789012345678abcdef01"`
+	Type       string     `json:"type" example:"datanode.create"`
+	Status     Status     `json:"status" example:"pending"`
+	Error      string     `json:"error,omitempty" example:""`
+	CreatedAt  time.Time  `json:"created_at" example:"2026-06-24T12:00:00Z"`
+	FinishedAt *time.Time `json:"finished_at,omitempty" example:"2026-06-24T12:01:00Z"`
+}
