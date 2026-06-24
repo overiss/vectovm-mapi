@@ -1,0 +1,411 @@
+{
+    "schemes": [
+        "https"
+    ],
+    "swagger": "2.0",
+    "info": {
+        "description": "Management API for the VectoVM platform. Provisions user datanodes over SSH and stores secrets in mapi-vault.\nProtected endpoints require mutual TLS (trusted client certificate) and a Bearer token.",
+        "title": "VectoVM MAPI",
+        "termsOfService": "https://overiss.github.io/terms",
+        "contact": {
+            "name": "VectoVM Team",
+            "url": "https://github.com/overiss/vectovm-mapi"
+        },
+        "license": {
+            "name": "Proprietary"
+        },
+        "version": "1.0"
+    },
+    "host": "localhost:8443",
+    "basePath": "/",
+    "paths": {
+        "/core/datanode/create": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Enqueues asynchronous provisioning of a user datanode VM (installs prerequisites, stores SSH credentials in mapi-vault).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "datanode"
+                ],
+                "summary": "Create datanode",
+                "parameters": [
+                    {
+                        "description": "Datanode SSH credentials",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.CreateDatanodeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/model.JobResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/core/datanode/jobs/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Returns the current state of an asynchronous provisioning job.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "datanode"
+                ],
+                "summary": "Get job status",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Job ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.JobStatusResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/core/datanode/vault/deploy": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Enqueues installation of HashiCorp Vault as a native systemd service on an existing datanode. Root token is stored in mapi-vault after success.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "datanode"
+                ],
+                "summary": "Deploy Vault on datanode",
+                "parameters": [
+                    {
+                        "description": "Target datanode",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/model.DeployDatanodeVaultRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/model.JobResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/model.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/healthz": {
+            "get": {
+                "description": "Returns 200 when the process is running. Does not check external dependencies.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "health"
+                ],
+                "summary": "Liveness probe",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.LivenessResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/readyz": {
+            "get": {
+                "description": "Returns 200 when the service can accept traffic (mapi-vault is writable).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "health"
+                ],
+                "summary": "Readiness probe",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.ReadinessResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/model.NotReadyResponse"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "job.Job": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string",
+                    "example": "2026-06-24T12:00:00Z"
+                },
+                "error": {
+                    "type": "string",
+                    "example": ""
+                },
+                "finished_at": {
+                    "type": "string",
+                    "example": "2026-06-24T12:01:00Z"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "a1b2c3d4e5f6789012345678abcdef01"
+                },
+                "status": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/job.Status"
+                        }
+                    ],
+                    "example": "pending"
+                },
+                "type": {
+                    "type": "string",
+                    "example": "datanode.create"
+                }
+            }
+        },
+        "job.Status": {
+            "type": "string",
+            "enum": [
+                "pending",
+                "running",
+                "succeeded",
+                "failed"
+            ],
+            "x-enum-varnames": [
+                "StatusPending",
+                "StatusRunning",
+                "StatusSucceeded",
+                "StatusFailed"
+            ]
+        },
+        "model.CreateDatanodeRequest": {
+            "type": "object",
+            "required": [
+                "host",
+                "name",
+                "password",
+                "user",
+                "user_id"
+            ],
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "example": "10.0.0.5"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "primary-datanode"
+                },
+                "password": {
+                    "type": "string",
+                    "example": "secret"
+                },
+                "port": {
+                    "type": "integer",
+                    "example": 22
+                },
+                "user": {
+                    "type": "string",
+                    "example": "root"
+                },
+                "user_id": {
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                }
+            }
+        },
+        "model.DeployDatanodeVaultRequest": {
+            "type": "object",
+            "required": [
+                "datanode_name",
+                "user_id"
+            ],
+            "properties": {
+                "datanode_name": {
+                    "type": "string",
+                    "example": "primary-datanode"
+                },
+                "user_id": {
+                    "type": "string",
+                    "example": "550e8400-e29b-41d4-a716-446655440000"
+                }
+            }
+        },
+        "model.ErrorResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string",
+                    "example": "invalid request"
+                }
+            }
+        },
+        "model.JobResponse": {
+            "type": "object",
+            "properties": {
+                "job_id": {
+                    "type": "string",
+                    "example": "a1b2c3d4e5f6789012345678abcdef01"
+                },
+                "message": {
+                    "type": "string",
+                    "example": "datanode provisioning accepted"
+                },
+                "status": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/job.Status"
+                        }
+                    ],
+                    "example": "pending"
+                }
+            }
+        },
+        "model.JobStatusResponse": {
+            "type": "object",
+            "properties": {
+                "job": {
+                    "$ref": "#/definitions/job.Job"
+                }
+            }
+        },
+        "model.LivenessResponse": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "example": "ok"
+                },
+                "version": {
+                    "type": "string",
+                    "example": "v1.0.0"
+                }
+            }
+        },
+        "model.NotReadyResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string",
+                    "example": "permission denied"
+                },
+                "status": {
+                    "type": "string",
+                    "example": "not_ready"
+                }
+            }
+        },
+        "model.ReadinessResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string",
+                    "example": ""
+                },
+                "status": {
+                    "type": "string",
+                    "example": "ready"
+                }
+            }
+        }
+    },
+    "securityDefinitions": {
+        "BearerAuth": {
+            "description": "Provide the value as: Bearer {token}",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
+        }
+    }
+}

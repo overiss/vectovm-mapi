@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -28,13 +29,23 @@ func NewHttp(cfg *config.HttpServer, isDebug bool, tlsConfig *tls.Config) *Http 
 	router := gin.New()
 	router.Use(gin.Recovery())
 
+	maxHeader := cfg.MaxHeaderBytes
+	if maxHeader <= 0 {
+		maxHeader = 1 << 20
+	}
+
 	server := &http.Server{
-		Addr:         cfg.Port,
-		Handler:      router,
-		ReadTimeout:  cfg.ReadTimeout,
-		WriteTimeout: cfg.WriteTimeout,
-		IdleTimeout:  cfg.IdleTimeout,
-		TLSConfig:    tlsConfig,
+		Addr:              cfg.Port,
+		Handler:           router,
+		ReadTimeout:       cfg.ReadTimeout,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
+		MaxHeaderBytes:    maxHeader,
+		TLSConfig:         tlsConfig,
+		BaseContext: func(_ net.Listener) context.Context {
+			return context.Background()
+		},
 	}
 
 	return &Http{
@@ -65,7 +76,7 @@ func (s *Http) Start(ctx context.Context) error {
 		return ctx.Err()
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("%s failed to start: %w", s.name, err)
+			return fmt.Errorf("%s failed: %w", s.name, err)
 		}
 		return nil
 	}
